@@ -1,0 +1,76 @@
+const express = require("express");
+const axios = require("axios");
+const qs = require("qs");
+require("dotenv").config();
+
+const app = express();
+
+const {
+  PORT = 3000,
+  BASE_URL,
+  CC_CLIENT_ID,
+  CC_CLIENT_SECRET,
+  CC_REDIRECT_URI,
+  CC_SCOPES = "account_read campaign_read contact_data offline_access"
+} = process.env;
+
+const CC_AUTH_URL  = "https://authz.constantcontact.com/oauth2/default/v1/authorize";
+const CC_TOKEN_URL = "https://authz.constantcontact.com/oauth2/default/v1/token";
+
+let TOKENS = { access_token: null, refresh_token: null, expires_at: 0 };
+
+app.get("/oauth/cc/start", (req, res) => {
+  const params = new URLSearchParams({
+    response_type: "code",
+    client_id: CC_CLIENT_ID,
+    redirect_uri: CC_REDIRECT_URI,
+    scope: CC_SCOPES,
+    state: "cc_csrf_123"
+  }).toString();
+  res.redirect(`${CC_AUTH_URL}?${params}`);
+});
+
+app.get("/oauth/cc/callback", async (req, res) => {
+  const { code, error } = req.query;
+  if (error) return res.status(400).send("OAuth error: " + error);
+
+  try {
+    const body = qs.stringify({
+      grant_type: "authorization_code",
+      code,
+      redirect_uri: CC_REDIRECT_URI,
+      client_id: CC_CLIENT_ID,
+      client_secret: CC_CLIENT_SECRET
+    });
+
+    const r = await axios.post(CC_TOKEN_URL, body, {
+      headers: { "Content-Type": "application/x-www-form-urlencoded" }
+    });
+
+    const { access_token, refresh_token, expires_in } = r.data;
+    TOKENS.access_token = access_token;
+    TOKENS.refresh_token = refresh_token;
+    TOKENS.expires_at = Date.now() + (expires_in - 60) * 1000;
+    res.send("✅ Constant Contact connected! You can close this tab.");
+  } catch (e) {
+    res.status(500).send("Token exchange failed: " + e.message);
+  }
+});
+
+app.get("/api/cc/campaigns", async (_req, res) => {
+  try {
+    const token = TOKENS.access_token;
+    if (!token) return res.status(401).send("Not connected yet.");
+    const api = axios.create({
+      baseURL: "https://api.cc.email/v3",
+      headers: { Authorization: `Bearer ${token}` }
+    });
+    const out = await api.get("/emails");
+    res.json(out.data);
+  } catch (e) {
+    res.status(500).send(e.message);
+  }
+});
+
+app.get("/", (_req, res) => res.send("Server running ✅"));
+app.listen(PORT, () => console.log(`Listening on port ${PORT}`));
